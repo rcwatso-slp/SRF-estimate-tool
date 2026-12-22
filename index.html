@@ -139,22 +139,52 @@ function createItem() {
     backPlacements: [],
     sizeBreakdown: [],   // [{sizeID, sizeName, price, qty}]
     sellOverride: '',    // optional manual sell price per unit
+    autoDecShip: true, // false/missing on estimates saved before shipping was added automatically
+  };
+}
+
+// ── Decoration supplier shipping ──────────────────────────────────────────────
+// One flat fee per supplier per order. Transfer Express is free when the order's
+// transfers total MORE than the threshold; Stahls patches always pay.
+const TRANSFER_SHIP_FEE = 15;
+const TRANSFER_FREE_SHIP_OVER = 150;
+const PATCH_SHIP_FEE = 30;
+
+const isPatch = (item) => item.decorationType === 'patch';
+const isPricedDecoration = (item) => itemQty(item) > 0 && moneyNum(item.decorationPrice) > 0;
+
+function calcDecorationShipping(items) {
+  // Estimates saved before these fees were automatic may already have them typed
+  // into the decoration price, so they keep their totals until switched on.
+  const auto = items.every(it => it.autoDecShip);
+  const forSupplier = (group, flatFee, isFree) => {
+    const qty = group.reduce((s, it) => s + itemQty(it), 0);
+    const fee = auto && qty > 0 && !isFree ? flatFee : 0;
+    return { qty, auto, isFree, flatFee, fee, perUnit: qty > 0 ? fee / qty : 0 };
+  };
+  const priced    = items.filter(isPricedDecoration);
+  const transfers = priced.filter(it => !isPatch(it));
+  const subtotal  = Math.round(transfers.reduce((s, it) => s + moneyNum(it.decorationPrice), 0) * 100) / 100;
+  return {
+    transfer: forSupplier(transfers, TRANSFER_SHIP_FEE, subtotal > TRANSFER_FREE_SHIP_OVER),
+    patch:    forSupplier(priced.filter(isPatch), PATCH_SHIP_FEE, false),
   };
 }
 
 // ── per-item calculation ──────────────────────────────────────────────────────
-function calcItem(item, isFreeShipping, supplierShippingTotal, totalQtyAll, multiplier) {
+function calcItem(item, isFreeShipping, supplierShippingTotal, totalQtyAll, multiplier, decShipPerUnit = 0) {
   const qty    = itemQty(item);
   const dPrice = moneyNum(item.decorationPrice);
 
   // decoration cost per unit
-  // dPrice is treated as the total order decoration cost (already includes any shipping)
+  // dPrice excludes shipping; decShipPerUnit is this item's share of its decoration supplier's flat fee
   // patch is per-unit; screen_transfer / ucm is a total order price
   const decFlat = 0;
   const decCostPerUnit = qty > 0
-    ? item.decorationType === 'patch'
-      ? dPrice                  // per-unit price
-      : dPrice / qty            // total order price ÷ qty
+    ? (isPatch(item)
+        ? dPrice                // per-unit price
+        : dPrice / qty)         // total order price ÷ qty
+      + (isPricedDecoration(item) ? decShipPerUnit : 0)
     : 0;
 
   // supplier shipping allocated to this item (total, not per-unit)
@@ -635,7 +665,12 @@ function SSSearchModal({ onClose, onSelect, initialStyle, initialProducts }) {
   );
 }
 
-function ItemCard({ item, index, calc, isFreeShipping, onChange, onRemove, canRemove, setMarginPct }) {
+const decShipNote = (ship) =>
+  ship.isFree ? `free shipping over $${TRANSFER_FREE_SHIP_OVER}`
+  : !ship.auto ? 'shipping not added (older estimate)'
+  : `+$${ship.flatFee} ship per order added automatically`;
+
+function ItemCard({ item, index, calc, isFreeShipping, decShip, onChange, onRemove, canRemove, setMarginPct }) {
   const [ssOpen, setSsOpen]           = React.useState(false);
   const [ssInitStyle, setSsInitStyle] = React.useState(null);
   const [ssInitProds, setSsInitProds] = React.useState(null);
@@ -829,8 +864,8 @@ function ItemCard({ item, index, calc, isFreeShipping, onChange, onRemove, canRe
             placeholder="0.00" value={item.decorationPrice} onChange={setNumber('decorationPrice', { min: 0 })} />
           <div className="text-xs text-gray-400 mt-1">
             {item.decorationType === 'patch'
-              ? <span>Look up at <span className="text-blue-500">stahlsusa.com</span> · +$30 flat ship</span>
-              : <span>Enter total for all {itemQty(item)} transfers · +$15 flat ship added automatically</span>
+              ? <span>Look up at <span className="text-blue-500">stahlsusa.com</span> · {decShipNote(decShip)}</span>
+              : <span>Enter total for all {itemQty(item)} transfers, before shipping · {decShipNote(decShip)}</span>
             }
           </div>
         </div>
@@ -1572,7 +1607,7 @@ function buildInternalPdfHtml(items, calcs, totals, clientName, estimateNumber, 
 }
 
 // ── Summary Panel ─────────────────────────────────────────────────────────────
-function SummaryPanel({ totals, items, calcs, isFreeShipping, clientName, estimateNumber, estimateDate, notes,
+function SummaryPanel({ totals, items, calcs, isFreeShipping, decShipping, onAddDecShipping, clientName, estimateNumber, estimateDate, notes,
   discountType, discountValue, setDiscountType, setDiscountValue, discountAmount, discountedTotal, effectiveMargin,
   marginPct, setMarginPct, multiplier,
   onSave, onNew, onLoadOpen, saving, savedId, autoSaveStatus }) {
@@ -1818,6 +1853,23 @@ function SummaryPanel({ totals, items, calcs, isFreeShipping, clientName, estima
             <span className="result-label">Supplier Shipping</span>
             <span className="result-val">{fmtDollar(totals.supplierShipping)}</span>
           </div>
+        )}
+        {[['Transfer Express Shipping', decShipping.transfer], ['Stahls Shipping', decShipping.patch]]
+          .filter(([, ship]) => ship.qty > 0).map(([label, ship]) => (
+          <div className="result-row" key={label}>
+            <span className="result-label">{label}</span>
+            {ship.isFree
+              ? <span className="free-ship">FREE ✓</span>
+              : ship.auto
+                ? <span className="result-val">{fmtDollar(ship.fee)}</span>
+                : <span className="text-xs text-gray-500">Not added</span>}
+          </div>
+        ))}
+        {[decShipping.transfer, decShipping.patch].some(ship => ship.qty > 0 && !ship.auto && !ship.isFree) && (
+          <button onClick={onAddDecShipping} className="text-xs font-semibold underline" style={{ color: '#C41C1C' }}
+            title="Saved before shipping was automatic. Only add it if it isn't already in the decoration prices.">
+            Add decoration shipping
+          </button>
         )}
         <div className="divider" />
         <div className="result-row">
@@ -2119,9 +2171,12 @@ function App() {
   const marginNum  = marginNumFrom(marginPct);
   const multiplier = 1 / (1 - marginNum / 100);
 
+  const decShipping = useMemo(() => calcDecorationShipping(items), [items]);
+
   const calcs = useMemo(
-    () => items.map(it => calcItem(it, isFreeShipping, supplierShippingNum, totalQty, multiplier)),
-    [items, isFreeShipping, supplierShippingNum, totalQty, multiplier]
+    () => items.map(it => calcItem(it, isFreeShipping, supplierShippingNum, totalQty, multiplier,
+      (isPatch(it) ? decShipping.patch : decShipping.transfer).perUnit)),
+    [items, decShipping, isFreeShipping, supplierShippingNum, totalQty, multiplier]
   );
 
   const totals = useMemo(() => ({
@@ -2297,7 +2352,10 @@ function App() {
     setItems(prev => prev.map(it => it.id === id ? { ...it, [field]: value } : it));
   }, []);
 
-  const addItem = () => setItems(prev => [...prev, createItem()]);
+  // new items follow the estimate's setting, so adding one to an older estimate doesn't change it
+  const addItem = () => setItems(prev => [...prev,
+    { ...createItem(), autoDecShip: prev.every(it => it.autoDecShip) }]);
+  const addDecShipping = () => setItems(prev => prev.map(it => ({ ...it, autoDecShip: true })));
   const removeItem = (id) => setItems(prev => prev.filter(it => it.id !== id));
 
   // threshold progress
@@ -2410,6 +2468,7 @@ function App() {
                 index={i}
                 calc={calcs[i]}
                 isFreeShipping={isFreeShipping}
+                decShip={isPatch(item) ? decShipping.patch : decShipping.transfer}
                 onChange={handleChange}
                 onRemove={removeItem}
                 canRemove={items.length > 1}
@@ -2447,6 +2506,8 @@ function App() {
               items={items}
               calcs={calcs}
               isFreeShipping={isFreeShipping}
+              decShipping={decShipping}
+              onAddDecShipping={addDecShipping}
               clientName={clientName}
               estimateNumber={estimateNumber}
               estimateDate={estimateDate}

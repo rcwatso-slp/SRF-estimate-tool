@@ -79,14 +79,14 @@ open index.html   # macOS
 
 | Decoration type | Flat shipping added |
 |----------------|---------------------|
-| Screen Printed Transfer | $15 |
-| Ultra Color Max (UCM) | $15 |
-| Heat-Applied Patch (Stahls) | $30 |
+| Screen Printed Transfer | $15 per order, free when transfers total over $150 |
+| Ultra Color Max (UCM) | $15 per order, shared with screen printed transfers |
+| Heat-Applied Patch (Stahls) | $30 per order |
 
 **Formula:**
 ```
-Transfer decoration cost/unit = (total transfer price + flat shipping) ÷ qty
-Patch decoration cost/unit = (patch price/unit × qty + flat shipping) ÷ qty
+Transfer decoration cost/unit = total transfer price ÷ qty + order shipping ÷ total transfer qty
+Patch decoration cost/unit = patch price/unit + order shipping ÷ total patch qty
 Supplier shipping/unit = proportional share of S&S shipping ÷ qty
 Total cost/unit = garment + decoration + supplier shipping
 Sell price/unit = total cost/unit ÷ (1 - target margin %)   →  defaults to ×2 at 50% margin
